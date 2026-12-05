@@ -27,17 +27,20 @@ OFFLINE_TIMEOUT_SECONDS = int(os.getenv("IOT_OFFLINE_TIMEOUT_SECONDS", "15"))
 
 # Authorized Device-to-Slot Mapping Registry
 DEVICE_REGISTRY = {
-    "PARK-ESP32-001": "A1"
+    "PARK-ESP32-001": "A1",
+    "PARK-ESP32-002": "A2"
 }
 
 def normalize_slot_number(raw_str: str) -> List[str]:
     """
-    Normalizes slot IDs e.g. 'A01' -> ['A01', 'A1'], 'A-01' -> ['A-01', 'A1', 'A-1']
+    Normalizes slot IDs e.g. '1' -> 'A1', 'A01' -> ['A01', 'A1'], 'A-01' -> ['A-01', 'A1', 'A-1']
     Returns list of candidate slot strings to query in DB.
     """
     if not raw_str:
         return []
     s = raw_str.strip()
+    if s.isdigit():
+        s = f"A{int(s)}"
     candidates = [s]
     
     no_hyphen = s.replace("-", "")

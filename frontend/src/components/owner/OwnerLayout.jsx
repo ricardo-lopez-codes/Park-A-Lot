@@ -1,16 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Menu, Bell } from 'lucide-react';
+import { Menu, Bell, Cpu } from 'lucide-react';
 import OwnerSidebar from './OwnerSidebar';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
+import { hardwareBridge } from '../../services/hardwareBridge';
 
 export default function OwnerLayout({ children }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [lotInfo, setLotInfo] = useState({ name: 'Loading facility...', address: '' });
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
+  const [hwState, setHwState] = useState(() => hardwareBridge.getStateSnapshot());
   const { user } = useAuth();
   const location = useLocation();
+
+  useEffect(() => {
+    return hardwareBridge.subscribe(setHwState);
+  }, []);
+
+  const handleToggleHardware = async () => {
+    if (hwState.serialConnected) {
+      await hardwareBridge.disconnectSerial();
+    } else {
+      await hardwareBridge.connectSerial(115200);
+    }
+  };
 
   const fetchUnreadCount = async () => {
     try {
@@ -127,6 +141,26 @@ export default function OwnerLayout({ children }) {
           {/* Right Header Actions */}
           <div className="flex items-center gap-3">
             
+            {/* Non-intrusive Hardware Bridge Trigger */}
+            {hwState.serialSupported && (
+              <button
+                type="button"
+                onClick={handleToggleHardware}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-all active:scale-95 ${
+                  hwState.serialConnected
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                }`}
+                title={hwState.serialConnected ? 'Disconnect USB ESP32 Receiver' : 'Connect ESP32 Receiver via USB Serial'}
+              >
+                <span className={`w-2 h-2 rounded-full ${hwState.serialConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                <Cpu className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">
+                  {hwState.serialConnected ? 'Hardware Live' : 'Connect Hardware'}
+                </span>
+              </button>
+            )}
+
             {/* Notifications Shortcut */}
             <Link
               to="/owner/notifications"

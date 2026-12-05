@@ -1,14 +1,28 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Menu, Car } from 'lucide-react';
+import { Menu, Car, Cpu } from 'lucide-react';
 import SideMenu from './SideMenu';
 import BuyCreditsModal from './BuyCreditsModal';
 import { useAuth } from '../context/AuthContext';
+import { hardwareBridge } from '../services/hardwareBridge';
 
 export default function Header() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isBuyCreditsOpen, setIsBuyCreditsOpen] = useState(false);
+  const [hwState, setHwState] = useState(() => hardwareBridge.getStateSnapshot());
   const { user } = useAuth();
+
+  useEffect(() => {
+    return hardwareBridge.subscribe(setHwState);
+  }, []);
+
+  const handleToggleHardware = async () => {
+    if (hwState.serialConnected) {
+      await hardwareBridge.disconnectSerial();
+    } else {
+      await hardwareBridge.connectSerial(115200);
+    }
+  };
 
   const creditsCount = user ? (user.wallet_credits || Math.floor(user.wallet_balance || 0)) : 0;
 
@@ -36,6 +50,22 @@ export default function Header() {
 
           {/* Right: Wallet Credits Badge & Hamburger Menu */}
           <div className="flex items-center gap-3">
+            {hwState.serialSupported && (
+              <button
+                type="button"
+                onClick={handleToggleHardware}
+                className={`hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-2xl border text-xs font-bold transition-all active:scale-95 ${
+                  hwState.serialConnected
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                }`}
+                title={hwState.serialConnected ? 'Disconnect USB ESP32 Receiver' : 'Connect ESP32 Receiver via USB Serial'}
+              >
+                <span className={`w-2 h-2 rounded-full ${hwState.serialConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                <Cpu className="w-3.5 h-3.5" />
+                <span>{hwState.serialConnected ? 'Hardware Live' : 'Connect Hardware'}</span>
+              </button>
+            )}
             {user && (
               <button
                 onClick={() => setIsBuyCreditsOpen(true)}

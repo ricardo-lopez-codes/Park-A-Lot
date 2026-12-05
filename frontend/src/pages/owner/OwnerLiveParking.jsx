@@ -21,6 +21,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useNotification } from '../../context/NotificationContext';
 import { fetchESP32Data, getStoredESP32Url } from '../../services/esp32Service';
 import { wsService } from '../../services/websocket';
+import { hardwareBridge } from '../../services/hardwareBridge';
 
 export default function OwnerLiveParking() {
   const { user } = useAuth();
@@ -45,6 +46,7 @@ export default function OwnerLiveParking() {
     lastUpdateMs: '--'
   });
   const [isOnline, setIsOnline] = useState(false);
+  const [hwNodes, setHwNodes] = useState({});
   const lastSuccessRef = useRef(0);
 
   // Normal database slots fetch
@@ -58,6 +60,20 @@ export default function OwnerLiveParking() {
       setLoading(false);
     }
   };
+
+  // HardwareBridge (Web Serial + WS/REST) Live Sync with Safe Fallback
+  useEffect(() => {
+    const unsubscribeHw = hardwareBridge.subscribe((snapshot) => {
+      setHwNodes(snapshot.nodes || {});
+      const a1Config = hardwareBridge.toESP32ConfigPayload('A1', snapshot);
+      if (snapshot.serialConnected && a1Config) {
+        setIsOnline(a1Config.online);
+        setEsp32Data(a1Config);
+        setLoading(false);
+      }
+    });
+    return () => unsubscribeHw();
+  }, []);
 
   // ESP32 Polling + Live WebSocket Sync
   useEffect(() => {
@@ -214,8 +230,39 @@ export default function OwnerLiveParking() {
         is_hardware: true
       }
     ];
+    if (hwNodes['A2']) {
+      displaySlots.push({
+        id: 'esp32-a2',
+        slot_number: 'A2',
+        status: hwNodes['A2'].slotGridStatus,
+        price_per_hour: 40,
+        slot_type: 'Car',
+        zone: 'Zone A (ESP32 LoRa Node 2)',
+        floor: 'Ground Floor',
+        is_hardware: true
+      });
+    }
   } else {
-    displaySlots = slots;
+    const baseSlots =
+      slots.length > 0
+        ? slots
+        : Object.values(hwNodes).map((n) => ({
+            id: `hw-${n.slot_number}`,
+            slot_number: n.slot_number,
+            status: n.slotGridStatus,
+            price_per_hour: 40,
+            slot_type: 'Car',
+            zone: 'Zone A (Hardware Bridge)',
+            floor: 'Ground Floor'
+          }));
+
+    displaySlots = baseSlots.map((slot) => {
+      const liveNode = hwNodes[slot.slot_number];
+      if (liveNode && (liveNode.source === 'serial' || liveNode.online)) {
+        return { ...slot, status: liveNode.slotGridStatus };
+      }
+      return slot;
+    });
   }
 
   const filteredSlots = displaySlots.filter(s => {

@@ -14,7 +14,8 @@ import {
   ChevronUp,
   AlertTriangle,
   Cloud,
-  Server
+  Server,
+  Usb
 } from 'lucide-react';
 import {
   getStoredESP32Url,
@@ -25,6 +26,12 @@ import {
   fetchESP32Data,
   fetchCloudESP32Data,
   getBackendIoTConfig,
+  connectSerialESP32,
+  disconnectSerialESP32,
+  subscribeSerialESP32,
+  getSerialESP32Data,
+  getSerialESP32Health,
+  isWebSerialSupported,
   DEFAULT_ESP32_URL
 } from '../../services/esp32Service';
 import { wsService } from '../../services/websocket';
@@ -39,6 +46,8 @@ export default function OwnerESP32Config() {
   const [healthStatus, setHealthStatus] = useState(null);
   const [dataPayload, setDataPayload] = useState(null);
   const [lastFetchTime, setLastFetchTime] = useState(null);
+  const [serialConnected, setSerialConnected] = useState(() => getSerialESP32Data().serialConnected);
+  const serialSupported = isWebSerialSupported();
 
   // UI state
   const [copied, setCopied] = useState(false);
@@ -55,12 +64,18 @@ export default function OwnerESP32Config() {
   const runConnectionCheck = async (mode = connectionMode, urlToTest = activeUrl) => {
     setConnecting(true);
     try {
-      if (mode === 'cloud') {
+      if (mode === 'serial') {
+        const sData = getSerialESP32Data();
+        const sHealth = getSerialESP32Health();
+        setSerialConnected(Boolean(sData.serialConnected));
+        setDataPayload(sData);
+        setHealthStatus(sHealth);
+      } else if (mode === 'cloud') {
         const cData = await fetchCloudESP32Data();
         setDataPayload(cData);
         setHealthStatus({
           connected: cData.online,
-          statusText: cData.online ? 'ONLINE (Cloud API)' : 'SENSOR OFFLINE (>90s timeout)',
+          statusText: cData.online ? 'ONLINE (Cloud API)' : 'Awaiting Heartbeat (>15s)',
           raw: cData.raw
         });
       } else {
@@ -112,7 +127,25 @@ export default function OwnerESP32Config() {
       }
     });
 
+    const unsubscribeSerial = subscribeSerialESP32(({ data, health, serialConnected: isPortOpen }) => {
+      setSerialConnected(Boolean(isPortOpen));
+      if (connectionMode === 'serial' || isPortOpen) {
+        setDataPayload(data);
+        setHealthStatus(health);
+        setLastFetchTime(new Date());
+      }
+    });
+
     const interval = setInterval(() => {
+      const currentSerial = getSerialESP32Data();
+      if (connectionMode === 'serial' || currentSerial.serialConnected) {
+        // USB Serial active: stop HTTP polling of 192.168.4.1 and refresh UART heartbeat age only
+        setSerialConnected(Boolean(currentSerial.serialConnected));
+        setDataPayload(currentSerial);
+        setHealthStatus(getSerialESP32Health());
+        return;
+      }
+
       if (connectionMode === 'cloud') {
         fetchCloudESP32Data().then((cData) => {
           setDataPayload(cData);
@@ -133,13 +166,28 @@ export default function OwnerESP32Config() {
           setHealthStatus(hRes);
         }).catch(() => {});
       }
-    }, 3000);
+    }, 2000);
 
     return () => {
       unsubscribe();
+      unsubscribeSerial();
       clearInterval(interval);
     };
   }, [connectionMode, activeUrl]);
+
+  const handleSerialToggle = async () => {
+    setConnecting(true);
+    try {
+      if (serialConnected) {
+        await disconnectSerialESP32();
+      } else {
+        await connectSerialESP32(115200);
+      }
+      runConnectionCheck('serial', activeUrl);
+    } finally {
+      setConnecting(false);
+    }
+  };
 
   const handleModeChange = (newMode) => {
     const savedMode = saveESP32ConnectionMode(newMode);
@@ -273,7 +321,7 @@ export default function OwnerESP32Config() {
           <span className="text-xs text-slate-400 font-mono font-bold">Active Mode: {connectionMode.toUpperCase()}</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {/* Cloud Mode Option */}
           <button
             type="button"
@@ -325,7 +373,77 @@ export default function OwnerESP32Config() {
               Queries <code className="font-mono text-slate-900 font-bold">http://192.168.4.1/data</code> directly over local Wi-Fi AP <code className="font-mono text-slate-900 font-bold">PARK_A_LOT_IOT</code>.
             </p>
           </button>
+
+          {/* USB Serial (UART) Mode Option */}
+          <button
+            type="button"
+            onClick={() => handleModeChange('serial')}
+            className={`p-5 rounded-2xl border text-left transition-all relative ${
+              connectionMode === 'serial'
+                ? 'bg-emerald-50/80 border-emerald-400 ring-2 ring-emerald-300/50 text-emerald-950 shadow-sm'
+                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2">
+                <Usb className={`w-5 h-5 ${connectionMode === 'serial' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                <span className="font-extrabold text-sm">USB Serial (UART)</span>
+              </div>
+              {connectionMode === 'serial' && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black uppercase">
+                  ACTIVE
+                </span>
+              )}
+            </div>
+            <p className="text-xs font-medium text-slate-600 leading-relaxed">
+              Streams newline-delimited JSON directly from ESP32 over USB at <code className="font-mono text-slate-900 font-bold">115200 baud</code> via Web Serial API.
+            </p>
+          </button>
         </div>
+
+        {/* USB Serial Connection Bar (shown only in Serial Mode) */}
+        {connectionMode === 'serial' && (
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold text-slate-700 block">
+                  Web Serial UART Stream (115200 baud)
+                </span>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  {serialConnected
+                    ? 'USB port open — reading newline-delimited JSON packets (HTTP polling paused).'
+                    : 'Plug your ESP32 Receiver into USB and select its COM port.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSerialToggle}
+                disabled={connecting || !serialSupported}
+                className={`py-3 px-6 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-xs transition-all disabled:opacity-50 shrink-0 ${
+                  serialConnected
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                    : 'bg-[#FFD21F] hover:bg-[#E5B800] text-[#171717]'
+                }`}
+              >
+                <Usb className="w-4 h-4" />
+                {connecting ? 'Connecting...' : serialConnected ? 'Disconnect USB Serial' : 'Connect USB Serial (115200)'}
+              </button>
+            </div>
+
+            {!serialSupported && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                Web Serial API is unavailable in this browser. Open in desktop Chrome or Edge over localhost/HTTPS.
+              </div>
+            )}
+
+            {healthStatus?.error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium">
+                {healthStatus.error}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Local Gateway URL Form (shown only in Local Mode) */}
         {connectionMode === 'local' && (
@@ -372,7 +490,13 @@ export default function OwnerESP32Config() {
             }`}>
               <div className="flex items-center gap-2 font-bold">
                 {isOnline ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <XCircle className="w-4 h-4 text-rose-600" />}
-                <span>{connectionMode === 'cloud' ? 'FastAPI /iot/status' : 'GET /health'}</span>
+                <span>
+                  {connectionMode === 'serial'
+                    ? 'USB Serial Port (115200)'
+                    : connectionMode === 'cloud'
+                    ? 'FastAPI /iot/status'
+                    : 'GET /health'}
+                </span>
               </div>
               <span className="font-mono text-[11px] font-bold">
                 {isOnline ? '✓ Reachable & Online' : '✗ Offline / Timeout'}
@@ -384,7 +508,13 @@ export default function OwnerESP32Config() {
             }`}>
               <div className="flex items-center gap-2 font-bold">
                 {dataPayload?.connected ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <XCircle className="w-4 h-4 text-rose-600" />}
-                <span>{connectionMode === 'cloud' ? 'Cloud Ingestion State' : 'GET /data'}</span>
+                <span>
+                  {connectionMode === 'serial'
+                    ? 'UART JSON Stream'
+                    : connectionMode === 'cloud'
+                    ? 'Cloud Ingestion State'
+                    : 'GET /data'}
+                </span>
               </div>
               <span className="font-mono text-[11px] font-bold">
                 {dataPayload?.connected ? '✓ Valid Payload' : '✗ Missing Data'}
@@ -467,7 +597,13 @@ export default function OwnerESP32Config() {
           <div className="flex items-center gap-2">
             <Zap className="w-5 h-5 text-[#FFD21F]" />
             <h3 className="font-extrabold text-sm text-[#FFD21F]">
-              Raw ESP32 Telemetry ({connectionMode === 'cloud' ? 'GET /api/v1/iot/status' : 'GET /data'})
+              Raw ESP32 Telemetry (
+              {connectionMode === 'serial'
+                ? 'USB Serial UART 115200'
+                : connectionMode === 'cloud'
+                ? 'GET /api/v1/iot/status'
+                : 'GET /data'}
+              )
             </h3>
           </div>
 

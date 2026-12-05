@@ -15,6 +15,7 @@ import {
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { fetchESP32Data, getStoredESP32Url } from '../../services/esp32Service';
+import { hardwareBridge } from '../../services/hardwareBridge';
 
 function OverstayAlertSection() {
   const [alerts, setAlerts] = useState([]);
@@ -113,6 +114,7 @@ export default function OwnerOverview() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [esp32Status, setEsp32Status] = useState('UNKNOWN');
+  const [hwSnapshot, setHwSnapshot] = useState(() => hardwareBridge.getStateSnapshot());
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -139,6 +141,17 @@ export default function OwnerOverview() {
     fetchDashboardData();
     const interval = setInterval(fetchDashboardData, 10000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribeHw = hardwareBridge.subscribe((snapshot) => {
+      setHwSnapshot(snapshot);
+      const a1 = snapshot.nodes?.['A1'];
+      if (a1 && (snapshot.serialConnected || a1.online)) {
+        setEsp32Status(a1.slotStatus || 'UNKNOWN');
+      }
+    });
+    return () => unsubscribeHw();
   }, []);
 
   useEffect(() => {
@@ -170,7 +183,7 @@ export default function OwnerOverview() {
     );
   }
 
-  if (error && !data) {
+  if (error && !data && !hwSnapshot.serialConnected) {
     return (
       <div className="p-8 rounded-3xl bg-rose-50 border border-rose-200 text-center space-y-4 max-w-lg mx-auto my-10">
         <h3 className="font-extrabold text-rose-950 text-base">Database Connection Failure</h3>
@@ -185,15 +198,26 @@ export default function OwnerOverview() {
     );
   }
 
-  // Real Database Metrics (or default zero values if new empty lot)
+  // Real Database Metrics (or safe hardware-only fallback when USB Serial is active)
+  const hwNodesList = Object.values(hwSnapshot.nodes || {});
+  const hwActive = hwSnapshot.serialConnected && hwNodesList.length > 0;
+  const hwOccupiedCount = hwNodesList.filter((n) => n.online && n.is_occupied).length;
+  const hwTotalCount = hwNodesList.length;
+
   const isOccupiedEsp = esp32Status === 'OCCUPIED';
-  const totalSlots = isEsp32Demo ? 1 : (data?.total_slots || 0);
-  const occupiedSlots = isEsp32Demo ? (isOccupiedEsp ? 1 : 0) : (data?.occupied_slots || 0);
-  const availableSlots = isEsp32Demo ? (isOccupiedEsp ? 0 : 1) : (data?.available_slots ?? totalSlots);
+  const totalSlots = isEsp32Demo ? Math.max(1, hwTotalCount || 1) : (data?.total_slots ?? (hwActive ? hwTotalCount : 0));
+  const occupiedSlots = isEsp32Demo
+    ? (hwActive ? hwOccupiedCount : (isOccupiedEsp ? 1 : 0))
+    : (data?.occupied_slots ?? (hwActive ? hwOccupiedCount : 0));
+  const availableSlots = isEsp32Demo
+    ? Math.max(0, totalSlots - occupiedSlots)
+    : (data?.available_slots ?? Math.max(0, totalSlots - occupiedSlots));
   const reservedSlots = isEsp32Demo ? 0 : (data?.reserved_slots || 0);
   const todayRevenue = data?.today_revenue || 0;
   const todayBookingsCount = data?.today_bookings_count || 0;
-  const occupancyPct = isEsp32Demo ? (isOccupiedEsp ? 100 : 0) : (data?.occupancy_percent || 0);
+  const occupancyPct = isEsp32Demo
+    ? Math.round((occupiedSlots / Math.max(1, totalSlots)) * 100)
+    : (data?.occupancy_percent ?? (hwActive ? Math.round((occupiedSlots / Math.max(1, totalSlots)) * 100) : 0));
   const lotName = isEsp32Demo ? 'PARK-A-LOT (ESP32 LoRa Demo Node)' : (data?.company_name || 'My Parking Facility');
   const isOpen = data?.is_open ?? true;
 

@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import SlotGrid from '../components/SlotGrid';
 import { formatCurrency, getLocalDateISO } from '../utils/formatters';
 import { wsService } from '../services/websocket';
+import { hardwareBridge } from '../services/hardwareBridge';
 
 export default function SlotSelection() {
   const [searchParams] = useSearchParams();
@@ -97,8 +98,38 @@ export default function SlotSelection() {
         .catch(() => {});
     }, 10000);
 
+    const unsubscribeHw = hardwareBridge.subscribe((snapshot) => {
+      if (!snapshot.serialConnected) return;
+      const hwNodes = snapshot.nodes || {};
+      if (Object.keys(hwNodes).length === 0) return;
+
+      setSlots((prev) => {
+        if (!prev || prev.length === 0) return prev;
+        let changed = false;
+        const updated = prev.map((s) => {
+          const node = hwNodes[s.slot_number];
+          if (node && node.online) {
+            const nextStatus = node.is_occupied ? 'occupied' : 'available';
+            if (s.status !== nextStatus) {
+              changed = true;
+              return { ...s, status: nextStatus };
+            }
+          }
+          return s;
+        });
+        if (changed) {
+          const availCount = updated.filter((s) => s.status === 'available').length;
+          setAvailabilityData((prevAvail) =>
+            prevAvail ? { ...prevAvail, available_slots: availCount, slots: updated } : prevAvail
+          );
+        }
+        return changed ? updated : prev;
+      });
+    });
+
     return () => {
       unsubscribe();
+      unsubscribeHw();
       clearInterval(pollInterval);
     };
   }, [lotId, dateStr, timeStr, duration, setSelectedSlot]);

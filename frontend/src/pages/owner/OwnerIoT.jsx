@@ -4,6 +4,7 @@ import api from '../../services/api';
 import { useNotification } from '../../context/NotificationContext';
 import { wsService } from '../../services/websocket';
 import { fetchAllIoTDevices } from '../../services/esp32Service';
+import { hardwareBridge } from '../../services/hardwareBridge';
 
 export default function OwnerIoT() {
   const [telemetry, setTelemetry] = useState(null);
@@ -96,9 +97,39 @@ export default function OwnerIoT() {
       }
     });
 
+    const unsubscribeHw = hardwareBridge.subscribe((snapshot) => {
+      if (!snapshot.serialConnected && Object.keys(snapshot.nodes || {}).length === 0) return;
+
+      const hwTelemetry = hardwareBridge.toOwnerIoTTelemetry(snapshot);
+      if (!hwTelemetry) return;
+
+      setTelemetry((prev) => {
+        if (!prev || !prev.sensors || prev.sensors.length === 0) {
+          return hwTelemetry;
+        }
+        const bySlot = new Map(hwTelemetry.sensors.map((s) => [s.slot_number, s]));
+        const merged = prev.sensors.map((s) => {
+          const live = bySlot.get(s.slot_number);
+          return live ? { ...s, ...live, id: s.id } : s;
+        });
+        for (const live of hwTelemetry.sensors) {
+          if (!merged.some((m) => m.slot_number === live.slot_number)) {
+            merged.unshift(live);
+          }
+        }
+        return {
+          ...prev,
+          metrics: prev.sensors.length <= hwTelemetry.sensors.length ? hwTelemetry.metrics : prev.metrics,
+          sensors: merged
+        };
+      });
+      setLoading(false);
+    });
+
     const interval = setInterval(fetchTelemetry, 6000);
     return () => {
       unsubscribe();
+      unsubscribeHw();
       clearInterval(interval);
     };
   }, [fetchTelemetry]);
